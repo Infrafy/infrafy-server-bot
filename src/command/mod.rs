@@ -5,3 +5,5 @@ pub mod handler;
 pub mod executor;
 pub mod commands;
 
+pub use handler::*;
+
