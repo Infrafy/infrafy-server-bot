@@ -1,0 +1,25 @@
+{
+  "server_id": "550e8400-e29b-41d4-a716-446655440000",
+  "backend_url": "wss://api.infrafy.com/ws/agent",
+  "token": "your_jwt_token_here",
+  "workspace": "/opt/infrafy/workspace",
+  "heartbeat_interval": 30,
+  "log_level": "info",
+  "docker": {
+    "socket": "/var/run/docker.sock",
+    "timeout": 300,
+    "compose_command": "docker compose"
+  },
+  "git": {
+    "default_branch": "main",
+    "ssh_key_path": null,
+    "timeout": 300
+  },
+  "websocket": {
+    "reconnect_max_attempts": 10,
+    "reconnect_initial_delay": 5,
+    "reconnect_max_delay": 300,
+    "reconnect_backoff_multiplier": 2.0
+  }
+}
+

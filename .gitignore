@@ -1,1 +1,36 @@
+# Documentation (keep in repo)
 /docs
+
+# Rust
+/target/
+**/*.rs.bk
+*.pdb
+Cargo.lock
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Logs
+*.log
+logs/
+
+# Config files with secrets
+config/config.json
+
+# Test artifacts
+coverage/
+*.profdata
+
+# Build artifacts
+dist/
+build/
