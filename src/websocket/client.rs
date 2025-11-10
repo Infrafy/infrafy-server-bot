@@ -3,12 +3,14 @@ use crate::config::Config;
 use crate::error::AgentError;
 use crate::websocket::message::*;
 use crate::websocket::protocol::helpers;
+use crate::websocket::protocol::{agent_status, log_levels};
 use anyhow::{Context, Result};
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use sysinfo::{System, Disks};
 use tokio::sync::Mutex;
 use tokio_tungstenite::{
     connect_async, tungstenite::Message as WsMessage, MaybeTlsStream, WebSocketStream,
@@ -500,6 +502,119 @@ impl Client {
 
         Ok(())
     }
+
+    /// Send a log message to the backend
+    pub async fn send_log(
+        &self,
+        command_id: impl Into<String>,
+        level: impl Into<String>,
+        message: impl Into<String>,
+        context: Option<serde_json::Value>,
+    ) -> Result<()> {
+        let log_message = helpers::create_log_message(
+            command_id.into(),
+            level.into(),
+            message.into(),
+            context,
+        );
+        self.send(log_message).await
+    }
+
+    /// Send a progress message to the backend
+    pub async fn send_progress(
+        &self,
+        command_id: impl Into<String>,
+        progress: u8,
+        stage: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Result<()> {
+        let progress_message = helpers::create_progress_message(
+            command_id.into(),
+            progress,
+            stage.into(),
+            message.into(),
+        );
+        self.send(progress_message).await
+    }
+
+    /// Send a heartbeat message with system metrics
+    pub async fn send_heartbeat(&self, status: impl Into<String>) -> Result<()> {
+        // Get system metrics
+        let mut system = System::new();
+        system.refresh_all();
+
+        // Get CPU usage (average across all CPUs)
+        let cpu_usage = if system.cpus().len() > 0 {
+            system.cpus().iter().map(|cpu| cpu.cpu_usage()).sum::<f32>()
+                / system.cpus().len() as f32
+        } else {
+            0.0
+        } as f64;
+
+        // Get memory info
+        let total_memory = system.total_memory();
+        let used_memory = system.used_memory();
+        let available_memory = system.available_memory();
+
+        // Get disk info (use root filesystem or first disk)
+        let mut disks = Disks::new_with_refreshed_list();
+        let (total_disk, used_disk, available_disk) = if let Some(disk) = disks.list().first() {
+            (
+                disk.total_space(),
+                disk.total_space() - disk.available_space(),
+                disk.available_space(),
+            )
+        } else {
+            (0, 0, 0)
+        };
+
+        let heartbeat_message = ResponseMessage::Heartbeat(HeartbeatMessage {
+            id: helpers::new_message_id(),
+            timestamp: Utc::now(),
+            data: HeartbeatData {
+                server_id: self.server_id.clone(),
+                status: status.into(),
+                resources: Resources {
+                    cpu: CpuInfo {
+                        usage: cpu_usage.min(100.0).max(0.0),
+                    },
+                    memory: MemoryInfo {
+                        total: total_memory,
+                        used: used_memory,
+                        available: available_memory,
+                    },
+                    disk: DiskInfo {
+                        total: total_disk,
+                        used: used_disk,
+                        available: available_disk,
+                    },
+                },
+            },
+        });
+
+        self.send(heartbeat_message).await
+    }
+
+    /// Handle an error and send it to the backend
+    pub async fn handle_error(
+        &self,
+        error: &AgentError,
+        context: Option<serde_json::Value>,
+    ) -> Result<()> {
+        let error_message = ResponseMessage::Error(ErrorMessage {
+            id: helpers::new_message_id(),
+            timestamp: Utc::now(),
+            error: ErrorData {
+                code: error.error_code().to_string(),
+                message: error.to_string(),
+                details: context
+                    .as_ref()
+                    .and_then(|c| serde_json::to_string(c).ok()),
+            },
+        });
+
+        self.send(error_message).await
+    }
 }
 
 #[cfg(test)]
@@ -700,6 +815,92 @@ mod tests {
 
         let state_desc = client.get_state_description().await;
         assert!(state_desc.contains("Reconnecting"));
+    }
+
+    #[tokio::test]
+    async fn test_send_log() {
+        let config = create_test_config();
+        let client = Client::new(&config).await.unwrap();
+
+        // Test that send_log creates correct message structure
+        // Note: This will fail if not connected, which is expected
+        let result = client
+            .send_log("cmd-123", log_levels::INFO, "Test log message", None)
+            .await;
+        // Should fail because not connected, but we can test the method exists
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("Not connected"));
+    }
+
+    #[tokio::test]
+    async fn test_send_progress() {
+        let config = create_test_config();
+        let client = Client::new(&config).await.unwrap();
+
+        // Test that send_progress creates correct message structure
+        let result = client
+            .send_progress("cmd-123", 50, "pulling", "Pulling images...")
+            .await;
+        // Should fail because not connected, but we can test the method exists
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("Not connected"));
+    }
+
+    #[tokio::test]
+    async fn test_send_heartbeat() {
+        let config = create_test_config();
+        let client = Client::new(&config).await.unwrap();
+
+        // Test that send_heartbeat creates correct message structure
+        let result = client.send_heartbeat(agent_status::IDLE).await;
+        // Should fail because not connected, but we can test the method exists
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("Not connected"));
+    }
+
+    #[tokio::test]
+    async fn test_handle_error() {
+        let config = create_test_config();
+        let client = Client::new(&config).await.unwrap();
+
+        // Test that handle_error creates correct error message
+        let error = AgentError::docker("Test error".to_string());
+        let result = client.handle_error(&error, None).await;
+        // Should fail because not connected, but we can test the method exists
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("Not connected"));
+    }
+
+    #[tokio::test]
+    async fn test_handle_error_with_context() {
+        let config = create_test_config();
+        let client = Client::new(&config).await.unwrap();
+
+        // Test that handle_error works with context
+        let error = AgentError::websocket("Test error".to_string());
+        let context = Some(serde_json::json!({
+            "command_id": "cmd-123",
+            "details": "Additional context"
+        }));
+        let result = client.handle_error(&error, context).await;
+        // Should fail because not connected, but we can test the method exists
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("Not connected"));
     }
 
     // Note: Integration tests for connect/send/receive/run would require
